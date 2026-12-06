@@ -1,12 +1,8 @@
 {{define "reservation.html"}}<!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8">
-<meta name="referrer" content="same-origin">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{template "public-head" (printf "Бронь · %s" .Wish.Name)}}
   <meta name="robots" content="noindex,nofollow">
-  <title>Бронь · {{.Wish.Name}}</title>
-  <link rel="stylesheet" href="/styles.css?v=orbit-1">
 </head>
 <body class="orbit-page">
   <div class="orbit-shell">
@@ -20,10 +16,8 @@
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <button class="secondary" type="submit">Отменить бронь</button>
         </form>
-        <p class="reservation-back"><a href="{{.ProfilePath}}">← Вернуться к списку</a></p>
       </section>
     </main>
-    <footer class="orbit-footer"><span>Ближе друг к другу.</span></footer>
   </div>
 </body>
 </html>{{end}}

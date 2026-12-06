@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"github.com/m-lushpaev/wishlist/internal/catalog"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -18,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/m-lushpaev/wishlist/internal/catalog"
 	"github.com/m-lushpaev/wishlist/internal/profile"
 	"github.com/m-lushpaev/wishlist/internal/store"
 	_ "golang.org/x/image/webp"
@@ -103,10 +103,10 @@ func (s *Server) media(w http.ResponseWriter, r *http.Request) {
 }
 
 func captureAsset(root string, wish catalog.Wish) (*store.Media, error) {
-	if !strings.HasPrefix(wish.Image, "assets/") || wish.Image == "assets/placeholder.svg" {
+	if !strings.HasPrefix(wish.Image, "assets/") || wish.Image == catalog.Placeholder {
 		return nil, nil
 	}
-	if err := catalog.Validate(root, wish, false); err != nil {
+	if err := catalog.Validate(root, wish, true); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(root, "site", filepath.FromSlash(wish.Image))

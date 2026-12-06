@@ -1,30 +1,14 @@
 {{define "home.html"}}<!doctype html>
 <html lang="ru">
-<head>
-  <meta charset="utf-8">
-<meta name="referrer" content="same-origin">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Вишлист · {{.Profile.Name}}">
-  <meta name="theme-color" content="#e8eae6" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#141a18" media="(prefers-color-scheme: dark)">
-  <title>Вишлист · {{.Profile.Name}}</title>
-  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=orbit-1">
-  <script src="/static/htmx.min.js" defer></script>
-</head>
+<head>{{template "public-head" (printf "Вишлист %s" .Profile.Genitive)}}</head>
 <body class="orbit-page">
   <div class="orbit-shell">
     <header class="orbit-header">
       <a class="orbit-brand" href="/">Лушпаевы</a>
-      <a class="orbit-header-link" href="/">Все вишлисты <span aria-hidden="true">↗</span></a>
     </header>
     <main class="orbit-main">
       <header class="wishlist-header">
-        <div>
-          <p class="eyebrow">Хочется однажды</p>
-          <h1>Вишлист {{.Profile.Genitive}}</h1>
-          <p class="wishlist-intro">Вещи, с которыми хорошие дни ещё лучше.</p>
-        </div>
+        <h1>Вишлист {{.Profile.Genitive}}</h1>
         <nav class="profile-nav" aria-label="Вишлисты семьи">
           {{range .Profiles}}<a href="/{{.Slug}}" {{if eq .Slug $.Profile.Slug}}aria-current="page"{{end}}>
             <span class="profile-dot" aria-hidden="true">{{printf "%.1s" .Name}}</span>
@@ -39,10 +23,9 @@
         {{range .Categories}}<a href="{{$.ProfilePath}}?category={{.}}" {{if eq $.ActiveCategory .}}aria-current="page"{{end}}>{{categoryLabel .}}</a>{{end}}
       </nav>
       <ol class="wishes orbit-wishes">
-        {{range .Wishes}}{{template "wish" .}}{{else}}<li class="empty orbit-empty"><h2>Место для нового.</h2><p>Здесь пока ничего нет.</p></li>{{end}}
+        {{range .Wishes}}{{template "wish" .}}{{else}}<li class="empty orbit-empty">Подарков пока нет.</li>{{end}}
       </ol>
     </main>
-    <footer class="orbit-footer"><span>Ближе друг к другу.</span><a href="/">← К семье</a></footer>
   </div>
 </body>
 </html>{{end}}
@@ -50,18 +33,16 @@
 {{define "wish"}}<li class="wish{{if .Reserved}} is-reserved{{end}}" id="wish-{{.Wish.ID}}">
   <div class="wish-image"><img src="/{{.Wish.Image}}" alt="{{.Wish.Name}}" width="320" height="320" loading="lazy"></div>
   <div class="wish-copy">
-    <p class="eyebrow">{{categoryLabel .Wish.Category}}</p>
-    <h2><a href="{{.Wish.URL}}" rel="noreferrer">{{.Wish.Name}}</a></h2>
-    <p class="wish-description">{{.Wish.Description}}</p>
+    {{if .Wish.Category}}<p class="eyebrow">{{categoryLabel .Wish.Category}}</p>{{end}}
+    <h2>{{if .Wish.URL}}<a href="{{.Wish.URL}}" rel="noreferrer">{{.Wish.Name}}</a>{{else}}{{.Wish.Name}}{{end}}</h2>
+    {{if .Wish.Description}}<p class="wish-description">{{.Wish.Description}}</p>{{end}}
     {{if .Wish.Note}}<p class="note">{{.Wish.Note}}</p>{{end}}
-    {{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
     {{if .Reserved}}
       <p class="status"><span aria-hidden="true">✓</span> Уже зарезервировано.</p>
-      {{if .CancelToken}}<p class="success">Готово. Сохрани <a href="/reservation/{{.CancelToken}}">секретную ссылку</a>, чтобы при необходимости отменить бронь.</p>{{end}}
     {{else}}
       <details class="reserve-details">
         <summary>Зарезервировать <span aria-hidden="true">↗</span></summary>
-        <form method="post" action="/{{.Wish.Profile}}/reserve/{{.Wish.ID}}" hx-post="/{{.Wish.Profile}}/reserve/{{.Wish.ID}}" hx-target="closest .wish" hx-swap="outerHTML" hx-disabled-elt="find button">
+        <form method="post" action="/{{.Wish.Profile}}/reserve/{{.Wish.ID}}">
           <input type="hidden" name="csrf" value="{{.CSRF}}">
           <label>Имя <span>(необязательно)</span><input name="name" maxlength="80" autocomplete="name"></label>
           <label>Комментарий <span>(необязательно)</span><textarea name="note" maxlength="400" rows="2"></textarea></label>

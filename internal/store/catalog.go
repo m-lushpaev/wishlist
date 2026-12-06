@@ -21,6 +21,8 @@ type Media struct {
 	Body                  []byte
 }
 
+func (m Media) Path() string { return "media/" + m.Profile + "/" + m.Digest }
+
 func (d *DB) ListOverrides(ctx context.Context, p string) (map[string]Override, error) {
 	if err := validProfile(p); err != nil {
 		return nil, err
@@ -55,7 +57,7 @@ func (d *DB) SaveOverride(ctx context.Context, o Override, expected int64, media
 	}
 	defer tx.Rollback()
 	if media != nil {
-		if media.Profile != w.Profile || w.Image != "media/"+w.Profile+"/"+media.Digest {
+		if media.Profile != w.Profile || w.Image != media.Path() {
 			return errors.New("invalid media profile")
 		}
 		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO media(profile,digest,mime,body) VALUES(?,?,?,?)", media.Profile, media.Digest, media.MIME, media.Body); err != nil {

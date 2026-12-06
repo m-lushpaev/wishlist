@@ -1,12 +1,14 @@
 package server
 
 import (
-	"database/sql"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"mime"
 	"net"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,24 +23,45 @@ type adminReservation struct {
 	WishName, WishID string
 	CreatedAt        time.Time
 }
-type adminView struct {
-	User                   string
-	Profiles               []profile.Profile
-	Profile                profile.Profile
-	Entries                []entry
-	TotalWishes, Available int
-	Reservations           []adminReservation
-	CSRF, Snapshot         string
+type adminProfileView struct {
+	Form         adminFormView
+	Entries      []entry
+	Reservations []adminReservation
 }
 
 type adminFormView struct {
-	User                          string
 	Profile                       profile.Profile
 	Wish                          catalog.Wish
 	Revision                      int64
 	Snapshot, CSRF, Action, Error string
-	IsNew, HasGit, Hidden         bool
-	Assets                        []string
+	Draft                         string
+	HasGit, Hidden                bool
+}
+
+var draftID = regexp.MustCompile(`^gift-[a-f0-9]{32}$`)
+
+func newAdminForm(prof profile.Profile, csrf string) adminFormView {
+	var random [16]byte
+	rand.Read(random[:])
+	return adminFormView{
+		Profile: prof,
+		CSRF:    csrf,
+		Action:  "/admin/" + prof.Slug + "/wishes",
+		Draft:   "gift-" + hex.EncodeToString(random[:]),
+	}
+}
+
+func editAdminForm(prof profile.Profile, csrf, snapshot string, e entry) adminFormView {
+	return adminFormView{
+		Profile:  prof,
+		Wish:     e.Wish,
+		Revision: e.Revision,
+		Snapshot: snapshot,
+		CSRF:     csrf,
+		Action:   "/admin/" + prof.Slug + "/wishes/" + e.Wish.ID,
+		HasGit:   e.HasGit,
+		Hidden:   e.Hidden,
+	}
 }
 
 func (s *Server) canEdit(r *http.Request, p string) bool {
@@ -84,13 +107,13 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, "") {
 		return
 	}
-	view := adminView{User: r.Header.Get("Remote-User")}
+	var profiles []profile.Profile
 	for _, p := range profile.All() {
 		if s.canEdit(r, p.Slug) {
-			view.Profiles = append(view.Profiles, p)
+			profiles = append(profiles, p)
 		}
 	}
-	s.execute(w, r, "admin.html", view)
+	s.execute(w, r, "admin.html", profiles)
 }
 
 func (s *Server) adminProfile(w http.ResponseWriter, r *http.Request) {
@@ -109,16 +132,10 @@ func (s *Server) adminProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prof, _ := profile.Lookup(p)
-	view := adminView{User: r.Header.Get("Remote-User"), Profile: prof, Entries: data.Entries, CSRF: ensureCSRF(w, r), Snapshot: data.Snapshot.Revision}
+	view := adminProfileView{Form: newAdminForm(prof, ensureCSRF(w, r)), Entries: data.Entries}
 	names := map[string]string{}
 	for _, e := range data.Entries {
 		names[e.Wish.ID] = e.Wish.Name
-		if !e.Hidden {
-			view.TotalWishes++
-			if _, ok := reservations[e.Wish.ID]; !ok {
-				view.Available++
-			}
-		}
 	}
 	for _, reservation := range reservations {
 		name := names[reservation.WishID]
@@ -138,44 +155,6 @@ func (s *Server) adminProfile(w http.ResponseWriter, r *http.Request) {
 		return a.CreatedAt.Before(b.CreatedAt)
 	})
 	s.execute(w, r, "admin-profile.html", view)
-}
-
-func (s *Server) newForm(r *http.Request, data profileCatalog, e entry, isNew bool) adminFormView {
-	prof, _ := profile.Lookup(r.PathValue("profile"))
-	view := adminFormView{User: r.Header.Get("Remote-User"), Profile: prof, Wish: e.Wish, Revision: e.Revision, Snapshot: data.Snapshot.Revision, IsNew: isNew, HasGit: e.HasGit, Hidden: e.Hidden}
-	view.Action = "/admin/" + prof.Slug + "/wishes"
-	if !isNew {
-		view.Action += "/" + e.Wish.ID
-	}
-	assets := map[string]bool{"assets/placeholder.svg": true}
-	for _, wish := range data.Snapshot.Wishes {
-		if strings.HasPrefix(wish.Image, "assets/") {
-			assets[wish.Image] = true
-		}
-	}
-	if strings.HasPrefix(e.Wish.Image, "assets/") {
-		assets[e.Wish.Image] = true
-	}
-	for path := range assets {
-		view.Assets = append(view.Assets, path)
-	}
-	sort.Strings(view.Assets)
-	return view
-}
-
-func (s *Server) adminNew(w http.ResponseWriter, r *http.Request) {
-	p := r.PathValue("profile")
-	if !s.authorize(w, r, p) {
-		return
-	}
-	data, err := s.effective(r.Context(), p)
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	view := s.newForm(r, data, entry{Wish: catalog.Wish{Profile: p, Image: "assets/placeholder.svg"}}, true)
-	view.CSRF = ensureCSRF(w, r)
-	s.execute(w, r, "admin-form.html", view)
 }
 
 func findEntry(entries []entry, id string) (entry, bool) {
@@ -202,8 +181,8 @@ func (s *Server) adminEdit(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	view := s.newForm(r, data, e, false)
-	view.CSRF = ensureCSRF(w, r)
+	prof, _ := profile.Lookup(p)
+	view := editAdminForm(prof, ensureCSRF(w, r), data.Snapshot.Revision, e)
 	s.execute(w, r, "admin-form.html", view)
 }
 
@@ -257,6 +236,10 @@ func removeMultipart(r *http.Request) {
 	}
 }
 
+func formText(r *http.Request, field string) string {
+	return strings.TrimSpace(strings.ReplaceAll(r.PostForm.Get(field), "\r\n", "\n"))
+}
+
 func (s *Server) adminSave(w http.ResponseWriter, r *http.Request) {
 	defer removeMultipart(r)
 	if !s.parseAdminPost(w, r) {
@@ -268,44 +251,60 @@ func (s *Server) adminSave(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	prof, _ := profile.Lookup(p)
+	csrf := r.PostForm.Get("csrf")
 	id := r.PathValue("id")
-	isNew := id == ""
-	if isNew {
-		id = strings.TrimSpace(r.PostForm.Get("id"))
-	}
-	existing, found := findEntry(data.Entries, id)
-	if !isNew && !found {
-		http.NotFound(w, r)
-		return
-	}
-	if !isNew && r.PostForm.Get("id") != "" && r.PostForm.Get("id") != id {
-		http.Error(w, "ID нельзя менять", http.StatusBadRequest)
-		return
-	}
-	revision, err := strconv.ParseInt(r.PostForm.Get("revision"), 10, 64)
-	if err != nil || revision < 0 {
-		http.Error(w, "Некорректная версия", http.StatusBadRequest)
-		return
-	}
-	wish := catalog.Wish{Profile: p, ID: id, Name: strings.TrimSpace(r.PostForm.Get("name")), URL: strings.TrimSpace(r.PostForm.Get("url")), Description: strings.TrimSpace(r.PostForm.Get("description")), Note: strings.TrimSpace(r.PostForm.Get("note")), Image: strings.TrimSpace(r.PostForm.Get("image")), Category: strings.TrimSpace(r.PostForm.Get("category"))}
-	if wish.Image == "" {
-		if found {
-			wish.Image = existing.Wish.Image
-		} else {
-			wish.Image = "assets/placeholder.svg"
+	view := adminFormView{Profile: prof, CSRF: csrf, Action: "/admin/" + p + "/wishes"}
+	var existing entry
+	var stale bool
+	if id == "" {
+		// Keep one ID per form so a replay cannot create a second gift.
+		id = r.PostForm.Get("draft")
+		if !draftID.MatchString(id) {
+			http.Error(w, "Форма устарела. Обновите страницу.", http.StatusBadRequest)
+			return
 		}
+		view.Draft = id
+		_, stale = findEntry(data.Entries, id)
+	} else {
+		var found bool
+		existing, found = findEntry(data.Entries, id)
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		view = editAdminForm(prof, csrf, r.PostForm.Get("snapshot"), existing)
+		revision, err := strconv.ParseInt(r.PostForm.Get("revision"), 10, 64)
+		if err != nil || revision < 0 {
+			http.Error(w, "Форма устарела. Обновите страницу.", http.StatusBadRequest)
+			return
+		}
+		view.Revision = revision
+		stale = revision != existing.Revision || view.Snapshot != data.Snapshot.Revision
 	}
-	view := s.newForm(r, data, entry{Wish: wish, Revision: revision, HasGit: existing.HasGit, Hidden: existing.Hidden}, isNew)
-	view.CSRF = r.PostForm.Get("csrf")
+	wish := catalog.Wish{
+		Profile:     p,
+		ID:          id,
+		Name:        strings.TrimSpace(r.PostForm.Get("name")),
+		URL:         strings.TrimSpace(r.PostForm.Get("url")),
+		Description: formText(r, "description"),
+		Note:        formText(r, "note"),
+		Category:    strings.TrimSpace(r.PostForm.Get("category")),
+		Image:       existing.Wish.Image,
+	}
+	if wish.Image == "" {
+		wish.Image = catalog.Placeholder
+	}
+	view.Wish = wish
 	fail := func(status int, message string) {
 		view.Error = message
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		s.execute(w, r, "admin-form.html", view)
 	}
-	if (isNew && found) || (!isNew && existing.Revision != revision) || r.PostForm.Get("snapshot") != data.Snapshot.Revision {
-		view.Snapshot = r.PostForm.Get("snapshot")
-		fail(http.StatusConflict, "Список изменился. Скопируйте введённый текст и откройте форму заново, прежде чем сохранять.")
+	conflict := "Подарок уже сохранён или изменён. Откройте список, чтобы сверить изменения."
+	if stale {
+		fail(http.StatusConflict, conflict)
 		return
 	}
 	media, err := readUpload(r, p)
@@ -313,42 +312,23 @@ func (s *Server) adminSave(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	if media != nil {
-		wish.Image = "media/" + p + "/" + media.Digest
-	}
-	if media == nil && strings.HasPrefix(wish.Image, "media/") {
-		digest, ok := strings.CutPrefix(wish.Image, "media/"+p+"/")
-		if !ok || !digestPattern.MatchString(digest) {
-			fail(http.StatusBadRequest, "Изображение другого профиля")
-			return
-		}
-		if _, e := s.database.Media(r.Context(), p, digest); e != nil {
-			if errors.Is(e, sql.ErrNoRows) {
-				fail(http.StatusBadRequest, "Изображение не найдено")
-				return
-			}
-			s.internalError(w, r, e)
-			return
-		}
-	}
-	if err = catalog.Validate(data.Snapshot.Root, wish, true); err != nil {
-		fail(http.StatusBadRequest, "Проверьте обязательные поля, ссылку, ID и изображение.")
-		return
-	}
 	if media == nil {
 		media, err = captureAsset(data.Snapshot.Root, wish)
 		if err != nil {
-			fail(http.StatusBadRequest, "Выберите JPEG, PNG или WebP либо загрузите новое изображение")
+			fail(http.StatusBadRequest, "Не удалось сохранить фото. Загрузите JPEG, PNG или WebP.")
 			return
 		}
-		if media != nil {
-			wish.Image = "media/" + p + "/" + media.Digest
-		}
 	}
-
-	if err = s.database.SaveOverride(r.Context(), store.Override{Wish: wish, Hidden: existing.Hidden}, revision, media); err != nil {
+	if media != nil {
+		wish.Image = media.Path()
+	}
+	if err = catalog.Validate(data.Snapshot.Root, wish, true); err != nil {
+		fail(http.StatusBadRequest, "Введите название. Если добавляете ссылку, используйте полный адрес с https:// или http://.")
+		return
+	}
+	if err = s.database.SaveOverride(r.Context(), store.Override{Wish: wish, Hidden: existing.Hidden}, view.Revision, media); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			fail(http.StatusConflict, "Позиция уже изменена. Откройте форму заново.")
+			fail(http.StatusConflict, conflict)
 			return
 		}
 		s.internalError(w, r, err)
@@ -399,7 +379,7 @@ func (s *Server) adminAction(w http.ResponseWriter, r *http.Request, reset bool)
 			return
 		}
 		if media != nil {
-			e.Wish.Image = "media/" + p + "/" + media.Digest
+			e.Wish.Image = media.Path()
 		}
 		err = s.database.SaveOverride(r.Context(), store.Override{Wish: e.Wish, Hidden: hidden == "true"}, revision, media)
 	}

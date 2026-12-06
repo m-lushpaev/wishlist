@@ -36,6 +36,8 @@ type Wish struct {
 	Category    string
 }
 
+const Placeholder = "assets/placeholder.svg"
+
 var mediaPath = regexp.MustCompile(`^media/(maksim|anya|grisha|arisha)/[a-f0-9]{64}$`)
 
 var safeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -158,14 +160,19 @@ func Validate(root string, wish Wish, allowMedia bool) error {
 	if !safeID.MatchString(wish.ID) {
 		return errors.New("id must contain lowercase letters, numbers, and hyphens")
 	}
-	if wish.Name == "" || wish.URL == "" || wish.Description == "" || wish.Image == "" || wish.Category == "" {
-		return errors.New("id, name, url, description, image, and category are required")
+	if wish.Name == "" {
+		return errors.New("name is required")
 	}
-	parsed, err := url.ParseRequestURI(wish.URL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
-		return errors.New("url must be an absolute http or https URL")
+	if !allowMedia && (wish.URL == "" || wish.Description == "" || wish.Category == "") {
+		return errors.New("url, description, and category are required in the Git catalog")
 	}
-	if allowMedia && wish.Image == "assets/placeholder.svg" {
+	if wish.URL != "" {
+		parsed, err := url.ParseRequestURI(wish.URL)
+		if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Hostname() == "" || parsed.User != nil {
+			return errors.New("url must be an absolute http or https URL")
+		}
+	}
+	if allowMedia && wish.Image == Placeholder {
 		return nil
 	}
 	if allowMedia && mediaPath.MatchString(wish.Image) {

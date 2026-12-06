@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -24,7 +23,7 @@ import (
 	"github.com/m-lushpaev/wishlist/internal/store"
 )
 
-//go:embed templates/*.html static/*
+//go:embed templates/*.html static/placeholder.svg
 var webFiles embed.FS
 
 type Config struct {
@@ -36,24 +35,23 @@ type Server struct {
 	config                                Config
 	database                              *store.DB
 	templates                             *template.Template
-	static                                fs.FS
 	limiter                               *rateLimiter
 	requests, reserved, cancelled, errors atomic.Uint64
 }
 
 type wishView struct {
-	Wish                     catalog.Wish
-	Reserved                 bool
-	CSRF, CancelToken, Error string
+	Wish     catalog.Wish
+	Reserved bool
+	CSRF     string
 }
 
 type homeView struct {
-	Profiles                           []profile.Profile
-	Profile                            profile.Profile
-	ProfilePath                        string
-	Wishes                             []wishView
-	Categories                         []string
-	ActiveCategory, ActiveStatus, CSRF string
+	Profiles                     []profile.Profile
+	Profile                      profile.Profile
+	ProfilePath                  string
+	Wishes                       []wishView
+	Categories                   []string
+	ActiveCategory, ActiveStatus string
 }
 
 type reservationView struct {
@@ -80,14 +78,10 @@ func New(config Config, database *store.DB) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	static, err := fs.Sub(webFiles, "static")
-	if err != nil {
-		return nil, err
-	}
 	if _, err = catalog.Load(config.ContentRoot); err != nil {
 		return nil, err
 	}
-	return &Server{config: config, database: database, templates: templates, static: static, limiter: newRateLimiter(8, 10*time.Minute)}, nil
+	return &Server{config: config, database: database, templates: templates, limiter: newRateLimiter(8, 10*time.Minute)}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -107,7 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /reservation/{token}/cancel", s.cancel)
 	mux.HandleFunc("GET /admin", s.admin)
 	mux.HandleFunc("GET /admin/{profile}", s.adminProfile)
-	mux.HandleFunc("GET /admin/{profile}/new", s.adminNew)
+	mux.HandleFunc("GET /admin/{profile}/new", s.adminProfile)
 	mux.HandleFunc("GET /admin/{profile}/wishes/{id}/edit", s.adminEdit)
 	mux.HandleFunc("POST /admin/{profile}/wishes", s.adminSave)
 	mux.HandleFunc("POST /admin/{profile}/wishes/{id}", s.adminSave)
@@ -115,7 +109,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/{profile}/wishes/{id}/reset", s.adminReset)
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /metrics", s.metrics)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServer(http.FS(s.static)))))
 	mux.HandleFunc("GET /assets/{path...}", s.asset)
 	mux.HandleFunc("GET /media/{profile}/{digest}", s.media)
 	mux.HandleFunc("GET /styles.css", s.styles)
@@ -235,7 +228,7 @@ func (s *Server) listProfile(w http.ResponseWriter, r *http.Request, p string) {
 	category := r.URL.Query().Get("category")
 	csrf := ensureCSRF(w, r)
 	prof, _ := profile.Lookup(p)
-	view := homeView{Profile: prof, ProfilePath: s.profilePath(p), ActiveStatus: status, ActiveCategory: category, CSRF: csrf}
+	view := homeView{Profile: prof, ProfilePath: s.profilePath(p), ActiveStatus: status, ActiveCategory: category}
 	for _, candidate := range profile.All() {
 		if s.enabled(candidate.Slug) {
 			view.Profiles = append(view.Profiles, candidate)
@@ -247,7 +240,9 @@ func (s *Server) listProfile(w http.ResponseWriter, r *http.Request, p string) {
 			continue
 		}
 		wish := e.Wish
-		categories[wish.Category] = true
+		if wish.Category != "" {
+			categories[wish.Category] = true
+		}
 		_, reserved := reservations[wish.ID]
 		if category != "" && wish.Category != category {
 			continue
@@ -270,12 +265,8 @@ func (s *Server) findWish(ctx context.Context, p, id string) (entry, bool, error
 	if err != nil {
 		return entry{}, false, err
 	}
-	for _, e := range data.Entries {
-		if e.Wish.ID == id {
-			return e, true, nil
-		}
-	}
-	return entry{}, false, nil
+	e, found := findEntry(data.Entries, id)
+	return e, found, nil
 }
 
 func (s *Server) validPost(w http.ResponseWriter, r *http.Request, host string, max int64) bool {
@@ -333,9 +324,10 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	token, err := s.database.Reserve(r.Context(), p, e.Wish.ID, e.Wish.Name, name, note)
 	if errors.Is(err, store.ErrReserved) {
-		s.renderWish(w, r, wishView{Wish: e.Wish, Reserved: true, CSRF: r.Form.Get("csrf"), Error: "Этот подарок уже зарезервирован."})
+		http.Redirect(w, r, s.profilePath(p)+"#wish-"+e.Wish.ID, http.StatusSeeOther)
 		return
 	}
 	if err != nil {
@@ -344,10 +336,6 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.reserved.Add(1)
 	slog.Info("wish reserved", "profile", p, "wish_id", e.Wish.ID, "client_ip", clientIP(r))
-	if r.Header.Get("HX-Request") == "true" {
-		s.renderWish(w, r, wishView{Wish: e.Wish, Reserved: true, CSRF: r.Form.Get("csrf"), CancelToken: token})
-		return
-	}
 	http.Redirect(w, r, "/reservation/"+token, http.StatusSeeOther)
 }
 
@@ -509,11 +497,6 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	http.ServeFile(w, r, target)
-}
-
-func (s *Server) renderWish(w http.ResponseWriter, r *http.Request, view wishView) {
-	w.Header().Set("Cache-Control", "no-store")
-	s.execute(w, r, "wish", view)
 }
 
 func (s *Server) execute(w http.ResponseWriter, r *http.Request, name string, data any) {

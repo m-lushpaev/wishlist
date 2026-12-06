@@ -55,12 +55,11 @@ func adminHeaders(group string) map[string]string {
 func formFields(t *testing.T, page *httptest.ResponseRecorder) (url.Values, *http.Cookie) {
 	t.Helper()
 	values := url.Values{}
-	for _, key := range []string{"csrf", "profile", "revision", "snapshot"} {
+	for _, key := range []string{"csrf", "draft", "revision", "snapshot"} {
 		match := regexp.MustCompile(`name="` + key + `" value="([^"]*)"`).FindStringSubmatch(page.Body.String())
-		if len(match) != 2 {
-			t.Fatalf("missing %s in %s", key, page.Body.String())
+		if len(match) == 2 {
+			values.Set(key, match[1])
 		}
-		values.Set(key, match[1])
 	}
 	cookies := page.Result().Cookies()
 	if len(cookies) != 1 {
@@ -116,17 +115,25 @@ func TestPortalProfilesAndAuthorization(t *testing.T) {
 }
 
 func TestAdminCreateConflictPersistenceAndCrossProfile(t *testing.T) {
-	app, _, root := familyFixture(t)
+	app, db, root := familyFixture(t)
 	h := app.Handler()
 	headers := adminHeaders("wishlist-anya")
-	page := request(t, h, "GET", "/admin/anya/new", nil, "wish-admin.test", headers)
+	page := request(t, h, "GET", "/admin/anya", nil, "wish-admin.test", headers)
 	values, cookie := formFields(t, page)
-	for k, v := range map[string]string{"id": "new-gift", "name": "Admin Gift", "url": "https://example.com/gift", "description": "Useful", "category": "books", "image": "assets/placeholder.svg"} {
-		values.Set(k, v)
+	if strings.Contains(page.Body.String(), `name="id"`) || !draftID.MatchString(values.Get("draft")) {
+		t.Fatal("new gift must use the generated draft, not a manual ID")
 	}
+	values.Set("name", "Подарок без ссылки")
+	giftPath := "/admin/anya/wishes/" + values.Get("draft")
+
 	save := func(path string, v url.Values, heads map[string]string) *httptest.ResponseRecorder {
 		return request(t, h, "POST", path, strings.NewReader(v.Encode()), "wish-admin.test", heads, cookie)
 	}
+	values.Set("url", "example.com")
+	if res := save("/admin/anya/wishes", values, headers); res.Code != 400 || !strings.Contains(res.Body.String(), values.Get("name")) {
+		t.Fatal("invalid link must preserve the draft")
+	}
+	values.Del("url")
 	if res := save("/admin/anya/wishes", values, headers); res.Code != 303 {
 		t.Fatalf("create=%d %s", res.Code, res.Body.String())
 	}
@@ -151,20 +158,28 @@ func TestAdminCreateConflictPersistenceAndCrossProfile(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(root, "data", "wishes.ini"), familyINI("Updated Maksim", "Updated Anya", "other.png"))
 	public := request(t, h, "GET", "/anya", nil, "wish.test", nil)
-	if !strings.Contains(public.Body.String(), "Admin Gift") {
+	if !strings.Contains(public.Body.String(), "<h2>Подарок без ссылки</h2>") {
 		t.Fatal("git update lost admin content")
 	}
-	edit := request(t, h, "GET", "/admin/anya/wishes/new-gift/edit", nil, "wish-admin.test", headers)
+	overrides, err := db.ListOverrides(context.Background(), "anya")
+	if err != nil || len(overrides) != 1 || overrides[values.Get("draft")].Wish.Name != "Подарок без ссылки" {
+		t.Fatal("gift was not saved exactly once")
+	}
+	edit := request(t, h, "GET", giftPath+"/edit", nil, "wish-admin.test", headers)
 	update, newCookie := formFields(t, edit)
 	cookie = newCookie
-	for k, v := range map[string]string{"id": "new-gift", "name": "Updated Admin Gift", "url": "https://example.com/gift", "description": "Useful", "category": "books", "image": "assets/placeholder.svg"} {
+	for k, v := range map[string]string{"name": "Updated Admin Gift", "url": "https://example.com/gift", "description": "First line\r\nSecond line", "category": "books"} {
 		update.Set(k, v)
 	}
-	if res := save("/admin/anya/wishes/new-gift", update, headers); res.Code != 303 {
+	if res := save(giftPath, update, headers); res.Code != 303 {
 		t.Fatalf("update=%d %s", res.Code, res.Body.String())
 	}
+	overrides, err = db.ListOverrides(context.Background(), "anya")
+	if err != nil || overrides[values.Get("draft")].Wish.Description != "First line\nSecond line" {
+		t.Fatal("editing must preserve the gift ID and the line break")
+	}
 	update.Set("name", "Stale overwrite")
-	if res := save("/admin/anya/wishes/new-gift", update, headers); res.Code != 409 {
+	if res := save(giftPath, update, headers); res.Code != 409 {
 		t.Fatal("stale update accepted", res.Code)
 	}
 	if strings.Contains(request(t, h, "GET", "/anya", nil, "wish.test", nil).Body.String(), "Stale overwrite") {
@@ -187,7 +202,7 @@ func TestGitOverrideImageSurvivesReleaseAndReset(t *testing.T) {
 	headers := adminHeaders("admins")
 	edit := request(t, h, "GET", "/admin/anya/wishes/same/edit", nil, "wish-admin.test", headers)
 	values, cookie := formFields(t, edit)
-	for k, v := range map[string]string{"id": "same", "name": "Override", "url": "https://example.com/new", "description": "Updated", "category": "gear", "image": "assets/test.png"} {
+	for k, v := range map[string]string{"name": "Override", "description": "Updated", "category": "gear"} {
 		values.Set(k, v)
 	}
 	res := request(t, h, "POST", "/admin/anya/wishes/same", strings.NewReader(values.Encode()), "wish-admin.test", headers, cookie)
@@ -254,7 +269,7 @@ func TestRemovedWishReservationStillCancelsAndLogsRedactToken(t *testing.T) {
 	}
 }
 
-func TestUploadRejectsActiveContentAndForeignProfileReference(t *testing.T) {
+func TestUploadRejectsActiveContent(t *testing.T) {
 	for _, body := range [][]byte{[]byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), []byte("<html>evil</html>")} {
 		var buffer bytes.Buffer
 		writer := multipart.NewWriter(&buffer)
@@ -269,18 +284,6 @@ func TestUploadRejectsActiveContentAndForeignProfileReference(t *testing.T) {
 		}
 		removeMultipart(req)
 	}
-	app, _, _ := familyFixture(t)
-	h := app.Handler()
-	heads := adminHeaders("wishlist-anya")
-	page := request(t, h, "GET", "/admin/anya/new", nil, "wish-admin.test", heads)
-	values, cookie := formFields(t, page)
-	for k, v := range map[string]string{"id": "x", "name": "X", "url": "https://example.com", "description": "X", "category": "x", "image": "media/maksim/" + strings.Repeat("a", 64)} {
-		values.Set(k, v)
-	}
-	res := request(t, h, "POST", "/admin/anya/wishes", strings.NewReader(values.Encode()), "wish-admin.test", heads, cookie)
-	if res.Code != 400 {
-		t.Fatal("foreign media accepted", res.Code)
-	}
 }
 
 func TestMultipartUploadPersistsWithGift(t *testing.T) {
@@ -289,7 +292,7 @@ func TestMultipartUploadPersistsWithGift(t *testing.T) {
 	heads := adminHeaders("wishlist-arisha")
 	page := request(t, h, "GET", "/admin/arisha/new", nil, "wish-admin.test", heads)
 	values, cookie := formFields(t, page)
-	for k, v := range map[string]string{"id": "picture", "name": "Picture Gift", "url": "https://example.com/p", "description": "A gift", "category": "art", "image": "assets/placeholder.svg"} {
+	for k, v := range map[string]string{"name": "Picture Gift", "url": "https://example.com/p", "description": "A gift", "category": "art"} {
 		values.Set(k, v)
 	}
 	var payload, picture bytes.Buffer
@@ -310,7 +313,7 @@ func TestMultipartUploadPersistsWithGift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := overrides["picture"].Wish.Image
+	path := overrides[values.Get("draft")].Wish.Image
 	if !strings.HasPrefix(path, "media/arisha/") {
 		t.Fatal("upload not stored in db")
 	}

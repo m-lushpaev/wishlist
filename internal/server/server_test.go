@@ -25,25 +25,22 @@ func TestReserveConflictAndCancel(t *testing.T) {
 	assertFormReferrerPolicy(t, home)
 	cookie := home.Result().Cookies()[0]
 	form := url.Values{"csrf": {cookie.Value}, "name": {"Friend"}, "note": {"Keep secret"}}
-	headers := map[string]string{"Origin": "https://wish.test", "HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"}
+	headers := map[string]string{"Origin": "https://wish.test", "Content-Type": "application/x-www-form-urlencoded"}
 	reserved := request(t, handler, http.MethodPost, "/reserve/test-wish", strings.NewReader(form.Encode()), "wish.test", headers, cookie)
-	if reserved.Code != http.StatusOK || !strings.Contains(reserved.Body.String(), "секретную ссылку") {
-		t.Fatalf("reserve: status=%d body=%s", reserved.Code, reserved.Body.String())
-	}
-	tokenMatch := regexp.MustCompile(`/reservation/([A-Za-z0-9_-]+)`).FindStringSubmatch(reserved.Body.String())
-	if len(tokenMatch) != 2 {
-		t.Fatalf("missing cancellation token: %s", reserved.Body.String())
+	location := reserved.Header().Get("Location")
+	if reserved.Code != http.StatusSeeOther || !regexp.MustCompile(`^/reservation/[A-Za-z0-9_-]+$`).MatchString(location) {
+		t.Fatalf("reserve: status=%d", reserved.Code)
 	}
 
 	conflict := request(t, handler, http.MethodPost, "/reserve/test-wish", strings.NewReader(form.Encode()), "wish.test", headers, cookie)
-	if conflict.Code != http.StatusOK || !strings.Contains(conflict.Body.String(), "уже зарезервирован") {
-		t.Fatalf("conflict: status=%d body=%s", conflict.Code, conflict.Body.String())
+	if conflict.Code != http.StatusSeeOther || conflict.Header().Get("Location") != "/maksim#wish-test-wish" {
+		t.Fatalf("conflict: status=%d location=%q", conflict.Code, conflict.Header().Get("Location"))
 	}
 
-	receipt := request(t, handler, http.MethodGet, "/reservation/"+tokenMatch[1], nil, "wish.test", nil, cookie)
+	receipt := request(t, handler, http.MethodGet, location, nil, "wish.test", nil, cookie)
 	assertFormReferrerPolicy(t, receipt)
 
-	cancelled := request(t, handler, http.MethodPost, "/reservation/"+tokenMatch[1]+"/cancel", strings.NewReader(form.Encode()), "wish.test", headers, cookie)
+	cancelled := request(t, handler, http.MethodPost, location+"/cancel", strings.NewReader(form.Encode()), "wish.test", headers, cookie)
 	if cancelled.Code != http.StatusSeeOther || cancelled.Header().Get("Location") != "/maksim" {
 		t.Fatalf("cancel: status=%d location=%q", cancelled.Code, cancelled.Header().Get("Location"))
 	}
@@ -133,7 +130,7 @@ func TestAdminFormReferrerPolicy(t *testing.T) {
 	handler, cleanup := testHandler(t)
 	defer cleanup()
 	headers := map[string]string{"Remote-User": "maks", "Remote-Groups": "admins"}
-	for _, path := range []string{"/admin/anya/new", "/admin/maksim/wishes/test-wish/edit"} {
+	for _, path := range []string{"/admin/anya", "/admin/maksim/wishes/test-wish/edit"} {
 		page := request(t, handler, http.MethodGet, path, nil, "wish-admin.test", headers)
 		assertFormReferrerPolicy(t, page)
 	}

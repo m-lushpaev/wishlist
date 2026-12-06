@@ -1,0 +1,18 @@
+{{define "head"}}
+<meta charset="utf-8">
+<meta name="referrer" content="same-origin">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/styles.css?v=orbit-1">
+{{end}}
+
+{{define "admin-head"}}
+{{template "head"}}
+<meta name="robots" content="noindex,nofollow">
+<title>{{.}}</title>
+{{end}}
+
+{{define "public-head"}}
+{{template "head"}}
+<title>{{.}}</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+{{end}}

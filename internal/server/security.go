@@ -57,13 +57,6 @@ func (writer *statusWriter) WriteHeader(status int) {
 	writer.ResponseWriter.WriteHeader(status)
 }
 
-func cacheStatic(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		response.Header().Set("Cache-Control", "public, max-age=3600")
-		next.ServeHTTP(response, request)
-	})
-}
-
 func ensureCSRF(response http.ResponseWriter, request *http.Request) string {
 	if cookie, err := request.Cookie("wishlist_csrf"); err == nil && validRandomToken(cookie.Value) {
 		return cookie.Value
