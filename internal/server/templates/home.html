@@ -1,21 +1,40 @@
 {{define "home.html"}}<!doctype html>
 <html lang="ru">
-<head>{{template "public-head" (printf "Вишлист %s" .Profile.Genitive)}}</head>
+<head>
+  {{template "public-head" (printf "Вишлист %s" .Profile.Genitive)}}
+  {{if .Admin}}<meta name="robots" content="noindex,nofollow">{{end}}
+</head>
 <body class="orbit-page">
   <div class="orbit-shell">
     <header class="orbit-header">
-      <a class="orbit-brand" href="/">Лушпаевы</a>
+      <a class="orbit-brand" href="{{if .Prefix}}{{.Prefix}}{{else}}/{{end}}">Лушпаевы</a>
+      {{if .Admin}}<a class="orbit-header-link" href="{{.PublicURL}}">Публичный список</a>
+      {{else}}<a class="button-link" href="{{.LoginURL}}">Войти</a>{{end}}
     </header>
     <main class="orbit-main">
       <header class="wishlist-header">
         <h1>Вишлист {{.Profile.Genitive}}</h1>
         <nav class="profile-nav" aria-label="Вишлисты семьи">
-          {{range .Profiles}}<a href="/{{.Slug}}" {{if eq .Slug $.Profile.Slug}}aria-current="page"{{end}}>
+          {{range .Profiles}}<a href="{{$.Prefix}}/{{.Slug}}" {{if eq .Slug $.Profile.Slug}}aria-current="page"{{end}}>
             <span class="profile-dot" aria-hidden="true">{{printf "%.1s" .Name}}</span>
             <span>{{.Name}}</span>
           </a>{{end}}
         </nav>
       </header>
+      {{with .Admin}}
+        <section aria-labelledby="add-title">
+          <h2 id="add-title">Добавить подарок</h2>
+          {{template "editor" .Form}}
+        </section>
+        {{with .Reservations}}<details class="section-title">
+          <summary>Брони</summary>
+          <ul class="admin-list">{{range .}}<li>
+            <strong>{{.WishName}}</strong>
+            <time datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{date .CreatedAt}}</time>
+          </li>{{end}}</ul>
+        </details>{{end}}
+        <h2 class="section-title">Подарки</h2>
+      {{end}}
       <nav class="filters orbit-filters" aria-label="Фильтры">
         <a href="{{.ProfilePath}}?status=all" {{if and (eq .ActiveStatus "all") (eq .ActiveCategory "")}}aria-current="page"{{end}}>Все</a>
         <a href="{{.ProfilePath}}?status=available" {{if eq .ActiveStatus "available"}}aria-current="page"{{end}}>Свободные</a>
@@ -37,9 +56,11 @@
     <h2>{{if .Wish.URL}}<a href="{{.Wish.URL}}" rel="noreferrer">{{.Wish.Name}}</a>{{else}}{{.Wish.Name}}{{end}}</h2>
     {{if .Wish.Description}}<p class="wish-description">{{.Wish.Description}}</p>{{end}}
     {{if .Wish.Note}}<p class="note">{{.Wish.Note}}</p>{{end}}
+    {{if .Hidden}}<p class="note">Скрыто</p>{{end}}
+    {{if .EditPath}}<p class="note"><a href="{{.EditPath}}">Изменить</a></p>{{end}}
     {{if .Reserved}}
       <p class="status"><span aria-hidden="true">✓</span> Уже зарезервировано.</p>
-    {{else}}
+    {{else if not .EditPath}}
       <details class="reserve-details">
         <summary>Зарезервировать <span aria-hidden="true">↗</span></summary>
         <form method="post" action="/{{.Wish.Profile}}/reserve/{{.Wish.ID}}">

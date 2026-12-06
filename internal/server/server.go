@@ -39,19 +39,26 @@ type Server struct {
 	requests, reserved, cancelled, errors atomic.Uint64
 }
 
+type portalView struct {
+	Profiles []profile.Profile
+	Prefix   string
+	LoginURL string
+}
+
 type wishView struct {
-	Wish     catalog.Wish
-	Reserved bool
-	CSRF     string
+	Wish             catalog.Wish
+	Reserved, Hidden bool
+	CSRF, EditPath   string
 }
 
 type homeView struct {
-	Profiles                     []profile.Profile
+	portalView
 	Profile                      profile.Profile
-	ProfilePath                  string
+	ProfilePath, PublicURL       string
 	Wishes                       []wishView
 	Categories                   []string
 	ActiveCategory, ActiveStatus string
+	Admin                        *adminProfileView
 }
 
 type reservationView struct {
@@ -175,11 +182,11 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.config.FamilyDisabled {
-		s.listProfile(w, r, "maksim")
+		s.listProfile(w, r, "maksim", false)
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	s.execute(w, r, "landing.html", profile.All())
+	s.execute(w, r, "landing.html", portalView{Profiles: profile.All(), LoginURL: s.loginURL()})
 }
 
 func (s *Server) profileHome(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +198,7 @@ func (s *Server) profileHome(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.listProfile(w, r, p)
+	s.listProfile(w, r, p, false)
 }
 
 func (s *Server) canonicalProfile(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +217,21 @@ func (s *Server) canonicalProfile(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusPermanentRedirect)
 }
 
-func (s *Server) listProfile(w http.ResponseWriter, r *http.Request, p string) {
+func (s *Server) loginURL() string {
+	return "https://" + s.config.AdminHost + "/"
+}
+
+func (s *Server) visibleProfiles(r *http.Request, editing bool) []profile.Profile {
+	var profiles []profile.Profile
+	for _, p := range profile.All() {
+		if s.enabled(p.Slug) && (!editing || s.canEdit(r, p.Slug)) {
+			profiles = append(profiles, p)
+		}
+	}
+	return profiles
+}
+
+func (s *Server) listProfile(w http.ResponseWriter, r *http.Request, p string, editing bool) {
 	data, err := s.effective(r.Context(), p)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -228,15 +249,27 @@ func (s *Server) listProfile(w http.ResponseWriter, r *http.Request, p string) {
 	category := r.URL.Query().Get("category")
 	csrf := ensureCSRF(w, r)
 	prof, _ := profile.Lookup(p)
-	view := homeView{Profile: prof, ProfilePath: s.profilePath(p), ActiveStatus: status, ActiveCategory: category}
-	for _, candidate := range profile.All() {
-		if s.enabled(candidate.Slug) {
-			view.Profiles = append(view.Profiles, candidate)
+	view := homeView{
+		portalView:     portalView{Profiles: s.visibleProfiles(r, editing)},
+		Profile:        prof,
+		ProfilePath:    s.profilePath(p),
+		ActiveStatus:   status,
+		ActiveCategory: category,
+	}
+	if editing {
+		view.Prefix = "/admin"
+		view.PublicURL = "https://" + s.config.PublicHost + view.ProfilePath
+		view.ProfilePath = view.Prefix + "/" + p
+		view.Admin = &adminProfileView{
+			Form:         newAdminForm(prof, csrf),
+			Reservations: adminReservations(data.Entries, reservations),
 		}
+	} else {
+		view.LoginURL = s.loginURL()
 	}
 	categories := map[string]bool{}
 	for _, e := range data.Entries {
-		if e.Hidden {
+		if e.Hidden && !editing {
 			continue
 		}
 		wish := e.Wish
@@ -250,7 +283,11 @@ func (s *Server) listProfile(w http.ResponseWriter, r *http.Request, p string) {
 		if status == "available" && reserved || status == "reserved" && !reserved {
 			continue
 		}
-		view.Wishes = append(view.Wishes, wishView{Wish: wish, Reserved: reserved, CSRF: csrf})
+		card := wishView{Wish: wish, Reserved: reserved, Hidden: e.Hidden, CSRF: csrf}
+		if editing {
+			card.EditPath = view.ProfilePath + "/wishes/" + wish.ID + "/edit"
+		}
+		view.Wishes = append(view.Wishes, card)
 	}
 	for c := range categories {
 		view.Categories = append(view.Categories, c)

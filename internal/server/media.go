@@ -102,12 +102,10 @@ func (s *Server) media(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, digest, time.Time{}, bytes.NewReader(media.Body))
 }
 
+// captureAsset copies an image from a validated catalog entry.
 func captureAsset(root string, wish catalog.Wish) (*store.Media, error) {
 	if !strings.HasPrefix(wish.Image, "assets/") || wish.Image == catalog.Placeholder {
 		return nil, nil
-	}
-	if err := catalog.Validate(root, wish, true); err != nil {
-		return nil, err
 	}
 	path := filepath.Join(root, "site", filepath.FromSlash(wish.Image))
 	info, err := os.Stat(path)

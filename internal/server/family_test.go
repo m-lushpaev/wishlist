@@ -102,6 +102,14 @@ func TestPortalProfilesAndAuthorization(t *testing.T) {
 	if strings.Contains(public.Body.String(), "Maksim Wish") || !strings.Contains(public.Body.String(), "Anya Wish") {
 		t.Fatal("cross-profile content")
 	}
+	editor := request(t, h, "GET", "/admin/anya", nil, "wish-admin.test", adminHeaders("wishlist-anya"))
+	if !strings.Contains(public.Body.String(), `href="https://wish-admin.test/">Войти</a>`) ||
+		strings.Contains(public.Body.String(), `name="draft"`) ||
+		!strings.Contains(editor.Body.String(), `name="draft"`) ||
+		!strings.Contains(editor.Body.String(), `href="/admin/anya/wishes/same/edit"`) ||
+		strings.Contains(editor.Body.String(), `action="/anya/reserve/same"`) {
+		t.Fatal("public and authenticated views show the wrong controls")
+	}
 	r := httptest.NewRequest("GET", "/admin/anya", nil)
 	r.Host = "wish-admin.test"
 	r.RemoteAddr = "192.0.2.1:1234"

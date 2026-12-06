@@ -1,15 +1,24 @@
 {{define "landing.html"}}<!doctype html>
 <html lang="ru">
-<head>{{template "public-head" "Вишлисты семьи Лушпаевых"}}</head>
+<head>
+  {{template "public-head" "Вишлисты семьи Лушпаевых"}}
+  {{if .Prefix}}<meta name="robots" content="noindex,nofollow">{{end}}
+</head>
 <body class="orbit-page">
-  <main class="orbit-shell orbit-landing">
-    <header class="orbit-hero"><h1>Вишлисты семьи Лушпаевых</h1></header>
+  <div class="orbit-shell">
+    {{if .LoginURL}}<header class="orbit-header">
+      <span>Лушпаевы</span>
+      <a class="button-link" href="{{.LoginURL}}">Войти</a>
+    </header>{{end}}
+    <main class="orbit-main orbit-landing">
+    <header class="orbit-hero"><h1>Семейные вишлисты</h1></header>
     <nav class="orbit-profiles" aria-label="Вишлисты семьи">
-      {{range .}}<a class="orbit-profile" href="/{{.Slug}}">
+      {{range .Profiles}}<a class="orbit-profile" href="{{$.Prefix}}/{{.Slug}}">
         <span class="orbit-avatar" aria-hidden="true">{{printf "%.1s" .Name}}</span>
         <span class="orbit-profile-name">{{.Name}}</span>
       </a>{{end}}
     </nav>
-  </main>
+    </main>
+  </div>
 </body>
 </html>{{end}}

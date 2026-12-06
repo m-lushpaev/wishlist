@@ -25,7 +25,6 @@ type adminReservation struct {
 }
 type adminProfileView struct {
 	Form         adminFormView
-	Entries      []entry
 	Reservations []adminReservation
 }
 
@@ -107,34 +106,23 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, "") {
 		return
 	}
-	var profiles []profile.Profile
-	for _, p := range profile.All() {
-		if s.canEdit(r, p.Slug) {
-			profiles = append(profiles, p)
-		}
-	}
-	s.execute(w, r, "admin.html", profiles)
+	s.execute(w, r, "landing.html", portalView{
+		Profiles: s.visibleProfiles(r, true),
+		Prefix:   "/admin",
+	})
 }
 
 func (s *Server) adminProfile(w http.ResponseWriter, r *http.Request) {
 	p := r.PathValue("profile")
-	if !s.authorize(w, r, p) {
-		return
+	if s.authorize(w, r, p) {
+		s.listProfile(w, r, p, true)
 	}
-	data, err := s.effective(r.Context(), p)
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	reservations, err := s.database.List(r.Context(), p)
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	prof, _ := profile.Lookup(p)
-	view := adminProfileView{Form: newAdminForm(prof, ensureCSRF(w, r)), Entries: data.Entries}
+}
+
+func adminReservations(entries []entry, reservations map[string]store.Reservation) []adminReservation {
+	var result []adminReservation
 	names := map[string]string{}
-	for _, e := range data.Entries {
+	for _, e := range entries {
 		names[e.Wish.ID] = e.Wish.Name
 	}
 	for _, reservation := range reservations {
@@ -145,16 +133,16 @@ func (s *Server) adminProfile(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = reservation.WishID
 		}
-		view.Reservations = append(view.Reservations, adminReservation{WishName: name, WishID: reservation.WishID, CreatedAt: reservation.CreatedAt})
+		result = append(result, adminReservation{WishName: name, WishID: reservation.WishID, CreatedAt: reservation.CreatedAt})
 	}
-	sort.Slice(view.Reservations, func(i, j int) bool {
-		a, b := view.Reservations[i], view.Reservations[j]
+	sort.Slice(result, func(i, j int) bool {
+		a, b := result[i], result[j]
 		if a.CreatedAt.Equal(b.CreatedAt) {
 			return a.WishID < b.WishID
 		}
 		return a.CreatedAt.Before(b.CreatedAt)
 	})
-	s.execute(w, r, "admin-profile.html", view)
+	return result
 }
 
 func findEntry(entries []entry, id string) (entry, bool) {
@@ -312,19 +300,22 @@ func (s *Server) adminSave(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, err.Error())
 		return
 	}
+	if media != nil {
+		wish.Image = media.Path()
+	}
+	if err = catalog.Validate(data.Snapshot.Root, wish, true); err != nil {
+		fail(http.StatusBadRequest, "Проверьте название и длину полей. Ссылка должна начинаться с https:// или http://.")
+		return
+	}
 	if media == nil {
 		media, err = captureAsset(data.Snapshot.Root, wish)
 		if err != nil {
 			fail(http.StatusBadRequest, "Не удалось сохранить фото. Загрузите JPEG, PNG или WebP.")
 			return
 		}
-	}
-	if media != nil {
-		wish.Image = media.Path()
-	}
-	if err = catalog.Validate(data.Snapshot.Root, wish, true); err != nil {
-		fail(http.StatusBadRequest, "Введите название. Если добавляете ссылку, используйте полный адрес с https:// или http://.")
-		return
+		if media != nil {
+			wish.Image = media.Path()
+		}
 	}
 	if err = s.database.SaveOverride(r.Context(), store.Override{Wish: wish, Hidden: existing.Hidden}, view.Revision, media); err != nil {
 		if errors.Is(err, store.ErrConflict) {
